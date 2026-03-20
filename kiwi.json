@@ -1,0 +1,7 @@
+{
+  "name": "humanize",
+  "version": "0.1.0",
+  "description": "Human-readable formatting for numbers, sizes, durations, time, and more.",
+  "main": "humanize.kiwi",
+  "dependencies": {}
+}

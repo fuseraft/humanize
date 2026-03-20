@@ -1,0 +1,446 @@
+/#
+@summary A package for converting raw data into human-readable strings.
+         Covers numbers, file sizes, durations, relative time, ordinals,
+         pluralization, lists, truncation, percentages, and word wrapping.
+#/
+package humanize
+  /#
+  @summary Formats a number with thousands separators.
+  @param integer|float n : The number to format.
+  @param string sep : The separator character (default `","`).
+  @return string : The formatted number string (e.g. `1000000` → `"1,000,000"`).
+  #/
+  fn number(n, sep = ",")
+    negative = n < 0
+    n = negative ? -n : n
+    is_float = typeof(n) == "float"
+    int_part = is_float ? math::floor(n).to_integer() : n.to_integer()
+    dec_part  = ""
+    if is_float
+      rounded = (n * 100).to_integer() / 100.0
+      s = rounded.to_string()
+      dot = s.index(".")
+      dec_part = dot >= 0 ? s.substring(dot) : ".0"
+    end
+    digits = int_part.to_string()
+    result = ""
+    count = 0
+    i = digits.size() - 1
+    while i >= 0 do
+      result = digits[i] + result
+      count += 1
+      if count % 3 == 0 && i > 0
+        result = sep + result
+      end
+      i -= 1
+    end
+    full = result + dec_part
+    negative ? "-" + full : full
+  end
+
+  /#
+  @summary Formats a large integer using metric suffixes (K, M, B, T).
+  @param integer|float n : The number to abbreviate.
+  @param integer precision : Decimal places to show (default `1`).
+  @return string : Abbreviated string (e.g. `1500000` → `"1.5M"`).
+  #/
+  fn compact(n, precision = 1)
+    negative = n < 0
+    n = negative ? -n : n
+    suffix = ""
+    value = n.to_float()
+
+    if n >= 1000000000000
+      value = value / 1000000000000.0
+      suffix = "T"
+    elsif n >= 1000000000
+      value = value / 1000000000.0
+      suffix = "B"
+    elsif n >= 1000000
+      value = value / 1000000.0
+      suffix = "M"
+    elsif n >= 1000
+      value = value / 1000.0
+      suffix = "K"
+    end
+
+    factor = (10 ** precision).to_float()
+    trimmed = (value * factor).to_integer() / factor
+    s = ""
+    if precision == 0
+      s = trimmed.to_integer().to_string()
+    elsif suffix == ""
+      # No scale applied — show as-is (integer stays integer, float keeps its decimal)
+      s = n.to_string()
+    else
+      s = trimmed.to_string()
+      if s.index(".") < 0
+        s = s + ".0"
+      end
+    end
+
+    negative ? "-" + s + suffix : s + suffix
+  end
+
+  /#
+  @summary Formats a byte count as a human-readable file size.
+  @param integer bytes : The number of bytes.
+  @param boolean si : Use SI units (1000-based) when true; binary (1024-based) when false (default `false`).
+  @return string : Formatted size string (e.g. `1048576` → `"1.0 MiB"`).
+  #/
+  fn filesize(n_bytes, si = false)
+    base  = si ? 1000 : 1024
+    units = si ? ["B", "KB", "MB", "GB", "TB", "PB"] : ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
+    value = n_bytes.to_float()
+    idx   = 0
+    while value >= base && idx < units.size() - 1 do
+      value /= base.to_float()
+      idx += 1
+    end
+    s = (value * 10.0).to_integer() / 10.0
+    "${s} ${units[idx]}"
+  end
+
+  /#
+  @summary Formats a duration in seconds as a human-readable string.
+  @param integer|float seconds : Total number of seconds.
+  @param boolean short_form : Use abbreviated units (`s`, `m`, `h`, `d`) when true (default `false`).
+  @return string : Readable duration (e.g. `3661` → `"1 hour, 1 minute, 1 second"`).
+  #/
+  fn duration(seconds, short_form = false)
+    seconds = seconds.to_integer()
+    negative = seconds < 0
+    seconds = negative ? -seconds : seconds
+
+    days    = seconds / 86400
+    seconds = seconds % 86400
+    hours   = seconds / 3600
+    seconds = seconds % 3600
+    minutes = seconds / 60
+    seconds = seconds % 60
+
+    parts = []
+
+    if short_form
+      if days > 0
+        parts.push("${days}d")
+      end
+      if hours > 0
+        parts.push("${hours}h")
+      end
+      if minutes > 0
+        parts.push("${minutes}m")
+      end
+      if seconds > 0 || parts.empty()
+        parts.push("${seconds}s")
+      end
+    else
+      if days > 0
+        parts.push(humanize::_plural(days, "day"))
+      end
+      if hours > 0
+        parts.push(humanize::_plural(hours, "hour"))
+      end
+      if minutes > 0
+        parts.push(humanize::_plural(minutes, "minute"))
+      end
+      if seconds > 0 || parts.empty()
+        parts.push(humanize::_plural(seconds, "second"))
+      end
+    end
+
+    result = parts.join(", ")
+    negative ? "-" + result : result
+  end
+
+  /#
+  @summary Formats a duration in milliseconds as a human-readable string.
+  @param integer|float ms : Total number of milliseconds.
+  @param boolean short_form : Use abbreviated units when true (default `false`).
+  @return string : Readable duration (e.g. `90000` → `"1 minute, 30 seconds"`).
+  #/
+  fn duration_ms(ms, short_form = false)
+    humanize::duration(ms / 1000, short_form)
+  end
+
+  /#
+  @summary Returns a relative time string from a Unix timestamp.
+  @param integer ts : Unix timestamp (seconds since epoch).
+  @param integer now_ts : Reference timestamp (default `time::ticks()`).
+  @return string : Relative time (e.g. `"3 minutes ago"`, `"in 2 hours"`, `"just now"`).
+  #/
+  fn time_ago(ts, now_ts = time::ticks())
+    diff = now_ts - ts
+    abs_diff = diff < 0 ? -diff : diff
+    future = diff < 0
+
+    label = ""
+    if abs_diff < 10
+      return "just now"
+    elsif abs_diff < 60
+      label = humanize::_plural(abs_diff, "second")
+    elsif abs_diff < 3600
+      label = humanize::_plural(abs_diff / 60, "minute")
+    elsif abs_diff < 86400
+      label = humanize::_plural(abs_diff / 3600, "hour")
+    elsif abs_diff < 2592000
+      label = humanize::_plural(abs_diff / 86400, "day")
+    elsif abs_diff < 31536000
+      label = humanize::_plural(abs_diff / 2592000, "month")
+    else
+      label = humanize::_plural(abs_diff / 31536000, "year")
+    end
+
+    future ? "in ${label}" : "${label} ago"
+  end
+
+  /#
+  @summary Returns the ordinal suffix string for an integer (e.g. `1st`, `22nd`, `13th`).
+  @param integer n : The number.
+  @return string : Ordinal string (e.g. `3` → `"3rd"`).
+  #/
+  fn ordinal(n)
+    abs_n = n < 0 ? -n : n
+    mod100 = abs_n % 100
+    mod10  = abs_n % 10
+    suffix = "th"
+    if mod100 < 11 || mod100 > 13
+      if mod10 == 1
+        suffix = "st"
+      elsif mod10 == 2
+        suffix = "nd"
+      elsif mod10 == 3
+        suffix = "rd"
+      end
+    end
+    "${n}${suffix}"
+  end
+
+  /#
+  @summary Pluralizes a word based on a count.
+  @param integer n : The count.
+  @param string word : The singular word.
+  @param string plural : Optional explicit plural form.
+  @return string : Pluralized word (e.g. `humanize::pluralize(2, "cat")` → `"cats"`).
+  #/
+  fn pluralize(n, word, plural = "")
+    n == 1 ? word : (plural == "" ? humanize::_auto_plural(word) : plural)
+  end
+
+  /#
+  @summary Joins a list of strings as a natural-language enumeration.
+  @param list items : The list of strings.
+  @param string conjunction : Word before the last item (default `"and"`).
+  @param boolean oxford : Use the Oxford comma when true (default `true`).
+  @return string : Formatted list (e.g. `["a","b","c"]` → `"a, b, and c"`).
+  #/
+  fn listing(items, conjunction = "and", oxford = true)
+    n = items.size()
+    return ""  when n == 0
+    return items[0].to_string() when n == 1
+    return "${items[0]} ${conjunction} ${items[1]}" when n == 2
+
+    all_but_last = []
+    for i in [0 to n - 2] do
+      all_but_last.push(items[i].to_string())
+    end
+    last = items[n - 1].to_string()
+    comma = oxford ? "," : ""
+    all_but_last.join(", ") + "${comma} ${conjunction} ${last}"
+  end
+
+  /#
+  @summary Truncates a string to a maximum length, appending an ellipsis if cut.
+  @param string s : The input string.
+  @param integer max_len : Maximum length including the ellipsis (default `80`).
+  @param string ellipsis : The truncation marker (default `"..."`).
+  @return string : Truncated string.
+  #/
+  fn truncate(s, max_len = 80, ellipsis = "...")
+    return s when s.size() <= max_len
+    cut = max_len - ellipsis.size()
+    cut = cut < 0 ? 0 : cut
+    s.substring(0, cut) + ellipsis
+  end
+
+  /#
+  @summary Wraps a string to a given line width, breaking on word boundaries.
+  @param string s : The input string.
+  @param integer width : Maximum characters per line (default `80`).
+  @return string : The word-wrapped string.
+  #/
+  fn wrap(s, width = 80)
+    words = s.split(" ")
+    lines = []
+    current = ""
+    for word in words do
+      if current == ""
+        current = word
+      elsif current.size() + 1 + word.size() <= width
+        current = current + " " + word
+      else
+        lines.push(current)
+        current = word
+      end
+    end
+    lines.push(current) when current != ""
+    lines.join("\n")
+  end
+
+  /#
+  @summary Formats a float as a percentage string.
+  @param float ratio : A value between 0.0 and 1.0.
+  @param integer precision : Decimal places (default `1`).
+  @return string : Percentage string (e.g. `0.753` → `"75.3%"`).
+  #/
+  fn percent(ratio, precision = 1)
+    factor = (10 ** precision).to_float()
+    pct    = ((ratio * 100.0) * factor).to_integer() / factor
+    s = precision == 0 ? pct.to_integer().to_string() : pct.to_string()
+    if precision > 0 && s.index(".") < 0
+      s = s + ".0"
+    end
+    "${s}%"
+  end
+
+  /#
+  @summary Converts a string to title case.
+  @param string s : The input string.
+  @return string : Title-cased string (e.g. `"hello world"` → `"Hello World"`).
+  #/
+  fn titlecase(s)
+    words = s.split(" ")
+    result = []
+    for w in words do
+      result.push(w.size() > 0 ? w[0].uppercase() + w.substring(1).lowercase() : w)
+    end
+    result.join(" ")
+  end
+
+  /#
+  @summary Converts a string to a URL-friendly slug.
+  @param string s : The input string.
+  @return string : Slug (e.g. `"Hello World!"` → `"hello-world"`).
+  #/
+  fn slug(s)
+    result = s.lowercase()
+    chars = result.chars()
+    out = []
+    prev_dash = false
+    for c in chars do
+      code = c.ord()
+      is_alnum = (code >= 97 && code <= 122) || (code >= 48 && code <= 57)
+      if is_alnum
+        out.push(c)
+        prev_dash = false
+      elsif !prev_dash && out.size() > 0
+        out.push("-")
+        prev_dash = true
+      end
+    end
+    # trim trailing dash
+    while out.size() > 0 && out.last() == "-" do
+      out.remove_at(out.size() - 1)
+    end
+    out.join("")
+  end
+
+  /#
+  @summary Pads a number with leading zeroes to a fixed width.
+  @param integer n : The number.
+  @param integer width : Total width (default `2`).
+  @return string : Zero-padded string (e.g. `7`, `3` → `"007"`).
+  #/
+  fn pad_number(n, width = 2)
+    s = n.to_string()
+    while s.size() < width do
+      s = "0" + s
+    end
+    s
+  end
+
+  /#
+  @summary Formats a number with a fixed number of decimal places.
+  @param integer|float n : The number.
+  @param integer places : Decimal places (default `2`).
+  @return string : Formatted string (e.g. `3.1` → `"3.10"`).
+  #/
+  fn decimal(n, places = 2)
+    factor = (10 ** places).to_float()
+    rounded = ((n.to_float()) * factor).to_integer() / factor
+    s = rounded.to_string()
+    dot = s.index(".")
+    if dot < 0
+      s = s + "."
+      dot = s.size() - 1
+    end
+    current_places = s.size() - dot - 1
+    while current_places < places do
+      s = s + "0"
+      current_places += 1
+    end
+    s
+  end
+
+  # ---------------------------------------------------------------
+  # Private helpers (prefixed with _ by convention)
+  # ---------------------------------------------------------------
+
+  fn _plural(n, word)
+    "${n} " + (n == 1 ? word : humanize::_auto_plural(word))
+  end
+
+  fn _auto_plural(word)
+    lw = word.lowercase()
+    # Common irregular plurals
+    irregulars = {
+      "man": "men", "woman": "women", "child": "children",
+      "tooth": "teeth", "foot": "feet", "mouse": "mice",
+      "goose": "geese", "ox": "oxen", "leaf": "leaves",
+      "knife": "knives", "life": "lives", "wife": "wives",
+      "half": "halves", "wolf": "wolves", "self": "selves",
+      "elf": "elves", "loaf": "loaves", "shelf": "shelves",
+      "person": "people", "datum": "data", "medium": "media",
+      "criterion": "criteria", "phenomenon": "phenomena",
+      "cactus": "cacti", "focus": "foci", "fungus": "fungi",
+      "nucleus": "nuclei", "syllabus": "syllabi", "analysis": "analyses",
+      "diagnosis": "diagnoses", "oasis": "oases", "thesis": "theses",
+      "crisis": "crises", "axis": "axes", "series": "series",
+      "species": "species", "sheep": "sheep", "fish": "fish",
+      "deer": "deer", "moose": "moose"
+    }
+
+    if irregulars.has_key(lw)
+      return irregulars[lw]
+    end
+
+    n = word.size()
+    return word when n == 0
+
+    last1 = word.substring(n - 1).lowercase()
+    last2 = n >= 2 ? word.substring(n - 2).lowercase() : ""
+    last3 = n >= 3 ? word.substring(n - 3).lowercase() : ""
+
+    # -ch, -sh, -x, -z, -s → +es
+    if last2 == "ch" || last2 == "sh" || last1 == "x" || last1 == "z" || last1 == "s"
+      return word + "es"
+    end
+
+    # consonant + y → drop y, +ies
+    vowels = ["a", "e", "i", "o", "u"]
+    if last1 == "y" && n >= 2 && !(last2 in vowels)
+      return word.substring(0, n - 1) + "ies"
+    end
+
+    # -fe → -ves
+    if last2 == "fe"
+      return word.substring(0, n - 2) + "ves"
+    end
+
+    # -f (not ff) → -ves for common cases handled above via irregular list
+    # Default: +s
+    word + "s"
+  end
+end
+
+export "humanize"
